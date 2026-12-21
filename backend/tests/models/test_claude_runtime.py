@@ -180,7 +180,7 @@ def test_the_runtime_reaches_awaiting_approval_through_claude(
         state = RunState.model_validate(row.state)
         events = list(session.scalars(select(RunEventRow).where(RunEventRow.run_id == run_id)))
         audit = list(session.scalars(select(AuditRow).where(AuditRow.workspace_id == WORKSPACE)))
-        assert (row.status, row.model, state.error) == (RunStatus.AWAITING_APPROVAL, "claude-opus-5-5", None)
+        assert (row.status, row.model, state.error) == (RunStatus.AWAITING_APPROVAL, "claude-opus-5-6", None)
         stored = json.dumps([row.state, [e.payload for e in events], [a.payload for a in audit]], default=str)
 
     assert anthropic_api.messages.call_count == 4

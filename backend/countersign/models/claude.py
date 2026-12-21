@@ -3,9 +3,10 @@
 Request. The model, `max_tokens`, the system prompt as one text block with an ephemeral cache breakpoint (tools
 render before system, so the breakpoint caches the tool definitions and the prompt together), top-level automatic
 caching for the growing conversation, every tool with `strict: true` and its schema translated to the strict
-dialect (`strict_schema`), `tool_choice` auto (Claude Opus 5.5 rejects `any` and `tool`), adaptive thinking (always
-on for Claude Opus 5.5) and `output_config.effort` from settings. Messages pass through unchanged. The request's
-metadata (run id, seed) stays in the process: the API's only metadata field is `user_id`, and a run is not a user.
+dialect (`strict_schema`), `tool_choice` auto (Claude Opus 5.6, like 5.5, rejects `any` and `tool`), adaptive
+thinking (always on for Claude Opus 5.6) and `output_config.effort` from settings. Messages pass through unchanged.
+The request's metadata (run id, seed) stays in the process: the API's only metadata field is `user_id`, and a run
+is not a user.
 
 Response. Content blocks come back as the wire dicts the API sent (`to_dict`, the SDK's own replay form), so text,
 tool_use, thinking with its signature and redacted_thinking replay verbatim on the next turn; the API ties thinking
@@ -61,9 +62,9 @@ if TYPE_CHECKING:
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 EPHEMERAL: Final[CacheControlEphemeralParam] = {"type": "ephemeral"}
-# Claude Opus 5.5 rejects the forced choices `any` and `tool`; strict schemas keep the arguments valid instead.
+# Claude Opus 5.6, like 5.5, rejects the forced choices `any` and `tool`; strict schemas keep arguments valid.
 AUTO: Final[ToolChoiceAutoParam] = {"type": "auto"}
-ADAPTIVE: Final[ThinkingConfigAdaptiveParam] = {"type": "adaptive"}  # always on for Claude Opus 5.5
+ADAPTIVE: Final[ThinkingConfigAdaptiveParam] = {"type": "adaptive"}  # always on for Claude Opus 5.6
 STOP_REASONS: Final[frozenset[str]] = frozenset(get_args(StopReason))
 MAX_DETAIL = 300  # characters of the API's error message kept in a ModelError
 

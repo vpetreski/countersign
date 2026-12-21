@@ -119,7 +119,7 @@ def test_the_request_body_has_the_documented_shape(anthropic_api: AnthropicAPI, 
         "output_config",
         "cache_control",
     }  # no metadata (run id and seed stay in the process), no sampling parameters, no stream flag
-    assert body["model"] == "claude-opus-5-5"
+    assert body["model"] == "claude-opus-5-6"
     assert body["max_tokens"] == 4096
     assert body["system"] == [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
     assert body["cache_control"] == {"type": "ephemeral"}  # automatic caching of the growing conversation
@@ -140,12 +140,12 @@ def test_the_request_body_has_the_documented_shape(anthropic_api: AnthropicAPI, 
 
 def test_model_and_effort_come_from_settings(anthropic_api: AnthropicAPI) -> None:
     settings = make_settings(
-        anthropic_api_key=FAKE_KEY, claude_model="claude-sonnet-5-5", claude_effort="low"
+        anthropic_api_key=FAKE_KEY, claude_model="claude-sonnet-5-6", claude_effort="low"
     )
     anthropic_api.messages.mock(return_value=ok(message([text("ok")])))
     ClaudeModel.from_settings(settings).complete(turn())
     (body,) = anthropic_api.bodies()
-    assert (body["model"], body["output_config"]) == ("claude-sonnet-5-5", {"effort": "low"})
+    assert (body["model"], body["output_config"]) == ("claude-sonnet-5-6", {"effort": "low"})
 
 
 def test_a_request_without_tools_sends_no_tool_fields(
@@ -204,7 +204,7 @@ def test_an_injected_client_is_used_as_given() -> None:
     client = anthropic.Anthropic(
         api_key=FAKE_KEY, max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(handle))
     )
-    response = ClaudeModel("claude-opus-5-5", client).complete(turn())
+    response = ClaudeModel("claude-opus-5-6", client).complete(turn())
     assert response.text() == "from the injected client"
     assert [str(r.url) for r in seen] == ["https://api.anthropic.com/v1/messages"]
 
@@ -413,7 +413,7 @@ def test_a_stop_reason_the_runtime_cannot_continue_from_is_an_error(
 def test_text_responses_parse(anthropic_api: AnthropicAPI, claude: ClaudeModel) -> None:
     anthropic_api.messages.mock(return_value=ok(message([text("Nothing to change.")], id_="msg_01Text")))
     response = claude.complete(turn())
-    assert (response.id, response.model, response.simulated) == ("msg_01Text", "claude-opus-5-5", False)
+    assert (response.id, response.model, response.simulated) == ("msg_01Text", "claude-opus-5-6", False)
     assert response.content == [text("Nothing to change.")]
     assert response.text() == "Nothing to change."
     assert response.tool_uses() == []
@@ -643,7 +643,7 @@ def test_with_a_key_claude_runs() -> None:
     model = make_model(run_state(), make_settings(anthropic_api_key=FAKE_KEY))
     assert isinstance(model, ClaudeModel)
     assert isinstance(model, ChatModel)
-    assert (model.provider, model.model) == ("anthropic", "claude-opus-5-5")
+    assert (model.provider, model.model) == ("anthropic", "claude-opus-5-6")
 
 
 def test_the_claude_provider_selects_claude_even_without_a_key() -> None:

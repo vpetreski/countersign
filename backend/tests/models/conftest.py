@@ -101,7 +101,7 @@ def message(
     *,
     usage: dict[str, Any] | None = None,
     id_: str = "msg_01TestAAAAAAAAAAAAAAAAAA",
-    model: str = "claude-opus-5-5",
+    model: str = "claude-opus-5-6",
 ) -> dict[str, Any]:
     return {
         "id": id_,
@@ -134,7 +134,7 @@ def failure(status: int, type_: str, text: str, headers: dict[str, str] | None =
 
 
 def thinking(signature: str = "sig-test-0001", text: str = "") -> dict[str, Any]:
-    # Claude Opus 5.5 returns thinking text empty by default (display "omitted"); the signature carries it.
+    # Claude Opus 5.6, like 5.5 (display "omitted"), returns thinking text empty by default; the signature carries it.
     return {"type": "thinking", "thinking": text, "signature": signature}
 
 

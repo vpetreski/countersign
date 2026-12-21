@@ -14,7 +14,7 @@ evaluates itself, and before that it evaluates its own evaluator.
 > deterministic test double, through the same runtime, tools, policy, approvals and executor that Claude uses.
 > A public page that spends model tokens on every visit is a cost-abuse vector, so this project never spends
 > money, credits or tokens unless you set `ANTHROPIC_API_KEY`; then the same code runs on Claude
-> (`claude-opus-5-5`, strict tools, adaptive thinking). Be clear about what that means: offline results validate
+> (`claude-opus-5-6`, strict tools, adaptive thinking). Be clear about what that means: offline results validate
 > the harness, the graders and the statistics, **not** LLM quality, and the Claude adapter is **contract-tested**
 > against the SDK's types and strict-schema rules, not run against the API.
 
@@ -206,7 +206,7 @@ Switching is one environment variable:
 ```sh
 ANTHROPIC_API_KEY=sk-ant-...            # the API, the UI and countersign-eval now use Claude
 COUNTERSIGN_MODEL_PROVIDER=offline      # force the reference policy even with a key
-COUNTERSIGN_CLAUDE_MODEL=claude-opus-5-5
+COUNTERSIGN_CLAUDE_MODEL=claude-opus-5-6
 COUNTERSIGN_CLAUDE_EFFORT=high
 ```
 
