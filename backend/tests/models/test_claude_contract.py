@@ -410,6 +410,14 @@ def test_a_stop_reason_the_runtime_cannot_continue_from_is_an_error(
     assert "context window" in str(err)
 
 
+def test_output_that_never_matched_a_strict_schema_is_retryable(
+    anthropic_api: AnthropicAPI, claude: ClaudeModel
+) -> None:
+    anthropic_api.messages.mock(return_value=ok(message([], "schema_enforcement_failed")))
+    err = raises(lambda: claude.complete(turn()))
+    assert (err.kind, err.retryable) == ("server", True)
+
+
 def test_text_responses_parse(anthropic_api: AnthropicAPI, claude: ClaudeModel) -> None:
     anthropic_api.messages.mock(return_value=ok(message([text("Nothing to change.")], id_="msg_01Text")))
     response = claude.complete(turn())

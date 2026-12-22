@@ -148,18 +148,14 @@ def _status(db: Database, run_id: str) -> str:
         return row.status
 
 
-def test_the_runtime_reaches_awaiting_approval_through_claude(
-    ingested: Database, anthropic_api: AnthropicAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _runtime(db: Database, monkeypatch: pytest.MonkeyPatch) -> Runtime:
     settings = make_settings(anthropic_api_key=FAKE_KEY)
     assert settings.model_mode == "claude"
     monkeypatch.setitem(BREAKERS, "anthropic", CircuitBreaker())  # a fresh breaker, whatever ran before
-    script = ScriptedClaude()
-    anthropic_api.messages.mock(side_effect=script)
-    with ingested.session() as session:
+    with db.session() as session:
         session.add(WorkspaceRow(id=WORKSPACE, created_at=NOW, expires_at=NOW + dt.timedelta(days=1)))
-    runtime = Runtime(
-        ingested,
+    return Runtime(
+        db,
         settings,
         model_factory=make_model,  # the production selection: a key means Claude
         catalog=PriceCatalog(settings.fixtures_dir, now=lambda: NOW),
@@ -167,6 +163,14 @@ def test_the_runtime_reaches_awaiting_approval_through_claude(
         clock=lambda: NOW,
         sleep=lambda _seconds: None,
     )
+
+
+def test_the_runtime_reaches_awaiting_approval_through_claude(
+    ingested: Database, anthropic_api: AnthropicAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = ScriptedClaude()
+    anthropic_api.messages.mock(side_effect=script)
+    runtime = _runtime(ingested, monkeypatch)
 
     run_id = runtime.create(OPERATOR, "Stop idle VMs and delete unattached disks in dev and test.", [])
     for _ in range(8):
@@ -209,3 +213,29 @@ def test_the_runtime_reaches_awaiting_approval_through_claude(
     # Nothing the run stored holds the key: state, events (spans included) and the audit chain.
     assert FAKE_KEY not in stored
     assert "sk-ant" not in stored
+
+
+def test_output_that_never_matches_a_strict_schema_is_resent_a_bounded_number_of_times_and_never_replayed(
+    ingested: Database, anthropic_api: AnthropicAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The discarded response can still hold an earlier, valid tool call: it must not run or enter the history."""
+    discarded = [thinking(), tool_use("toolu_01Kept", "get_estate_summary", {})]
+    anthropic_api.messages.mock(return_value=ok(message(discarded, "schema_enforcement_failed")))
+    runtime = _runtime(ingested, monkeypatch)
+
+    run_id = runtime.create(OPERATOR, "Stop idle VMs in dev.", [])
+    runtime.advance(OPERATOR, run_id)  # created -> planning
+    runtime.advance(OPERATOR, run_id)  # one model turn, every attempt discarded
+
+    bodies = anthropic_api.raw_bodies()
+    assert len(bodies) == 3
+    assert len(set(bodies)) == 1  # the same request each time
+    with ingested.session() as session:
+        row = session.get(RunRow, run_id)
+        assert row is not None
+        state = RunState.model_validate(row.state)
+        types = [e.type for e in session.scalars(select(RunEventRow).where(RunEventRow.run_id == run_id))]
+        assert (row.status, state.error) == (RunStatus.PLANNING, None)
+    assert [m["role"] for m in state.messages] == ["user"]
+    assert (state.budgets.model_turns, state.budgets.tool_calls, state.budgets.model_retries) == (0, 0, 2)
+    assert "tool_call" not in types

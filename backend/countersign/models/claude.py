@@ -66,6 +66,7 @@ EPHEMERAL: Final[CacheControlEphemeralParam] = {"type": "ephemeral"}
 AUTO: Final[ToolChoiceAutoParam] = {"type": "auto"}
 ADAPTIVE: Final[ThinkingConfigAdaptiveParam] = {"type": "adaptive"}  # always on for Claude Opus 5.6
 STOP_REASONS: Final[frozenset[str]] = frozenset(get_args(StopReason))
+SCHEMA_FAILED: Final[str] = "schema_enforcement_failed"  # newer than the pinned SDK's own type
 MAX_DETAIL = 300  # characters of the API's error message kept in a ModelError
 
 # ---------------------------------------------------------------- strict tool schemas
@@ -340,6 +341,10 @@ class ClaudeModel:
 
 
 def _response(message: Message) -> ModelResponse:
+    if message.stop_reason == SCHEMA_FAILED:
+        # Models later than Claude 5.5: the output never matched a strict tool schema. The request is valid, so the
+        # response is discarded, never replayed, and the runtime sends the request again.
+        raise ModelError("server", "the model's output never matched a strict tool schema")
     if message.stop_reason not in STOP_REASONS:
         why = (
             "the conversation exceeded the model's context window"
