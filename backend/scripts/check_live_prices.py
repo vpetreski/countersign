@@ -6,6 +6,9 @@ non-negative price), so the quote's source is `live`; and the live price is with
 The first failing means the API changed shape and the fetcher needs work; the second means the snapshot is stale
 and should be refreshed with `scripts/snapshot_azure_prices.py`. The API is public: no key, no cost.
 
+A single dropped request is neither, so an untrusted answer is asked for again: `ATTEMPTS` in all, with a growing
+pause. A changed contract fails every attempt and still fails the check; a retry that was needed is printed.
+
     uv run python scripts/check_live_prices.py
 """
 
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 from countersign.data.pricing import PriceCatalog, azure_fetcher
@@ -20,6 +24,8 @@ from countersign.domain.resources import Environment, Kind, Provider, Resource, 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 TOLERANCE = 0.25
+ATTEMPTS = 3
+PAUSE_SECONDS = 5
 
 
 def resource(kind: str, sku: str, region: str) -> Resource:
@@ -52,7 +58,10 @@ def main() -> int:
     problems = []
     for item in snapshot["items"]:
         r = resource(item["kind"], item["key"], item["armRegionName"])
-        got = live.quote(r)
+        got, attempt = live.quote(r), 1
+        while got.source != "live" and attempt < ATTEMPTS:
+            time.sleep(PAUSE_SECONDS * attempt)
+            got, attempt = live.quote(r), attempt + 1
         was = offline.quote(r, live=False)
         drift = (
             abs(got.unit_price_usd - was.unit_price_usd) / was.unit_price_usd if was.unit_price_usd else 0.0
@@ -61,6 +70,7 @@ def main() -> int:
         label = f"{item['kind']:9} {item['key'] or '(default)':32} {item['armRegionName']:10}"
         print(
             f"{'ok  ' if ok else 'FAIL'} {label} source={got.source:8} {got.unit_price_usd:<10g} snapshot {was.unit_price_usd:<10g} drift {drift:.1%}"
+            f"{f' (attempt {attempt})' if attempt > 1 else ''}"
         )
         if not ok:
             problems.append(label)
