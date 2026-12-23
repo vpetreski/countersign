@@ -69,6 +69,9 @@ everything above -> hash-chained audit log; every tick -> OpenTelemetry GenAI sp
 The model proposes; deterministic code disposes. It can read and it can submit; it cannot change anything.
 The full picture, with the run's state machine: [docs/architecture.md](docs/architecture.md).
 
+The same approval flow on LangGraph, as a proof of concept on the same policy, tokens and executor:
+[poc/langgraph-approval](poc/langgraph-approval/README.md).
+
 | Layer | What is in it |
 |---|---|
 | Data | Paginated `DescribeInstances` / `DescribeVolumes` / `DescribeAddresses`, CloudWatch `GetMetricData`, CloudTrail `DetachVolume`, Azure Resource Graph and Monitor, FOCUS 1.4 billing; AWS Price List snapshot with provenance; Azure Retail Prices API live with snapshot fallback; 9 planted data defects ingestion must catch |
@@ -169,6 +172,7 @@ Method, grammar and limits: [docs/evaluation.md](docs/evaluation.md). Report: [r
 | | postgres | the workflow and a real two-worker race on PostgreSQL 17 |
 | | frontend | Biome, `tsc -b`, Vitest, production build |
 | | e2e | Playwright against a fresh seeded backend and the built UI; screenshots as artifacts |
+| | poc-langgraph | ruff, mypy strict and the tests of the LangGraph proof of concept |
 | | evals | the full evaluation with its gate (no false positive, every mutant caught, no regression), then an exact comparison with the published report |
 | Nightly | deep evals | 10 trials, 20 calibration trials, 1000 coverage replicates |
 | | API fuzzing | authenticated, stateful Schemathesis that follows OpenAPI links into real runs: no input may produce a 5xx |
