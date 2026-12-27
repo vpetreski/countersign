@@ -343,8 +343,12 @@ class Runtime:
             for outcome in tick.state.outcomes:
                 if outcome.status == "pending":
                     outcome.status, outcome.detail = "skipped", "cancelled before execution"
+            self._check_effects(tick)  # what already ran stays applied: the report has to say so
             tick.state.report = _report(tick, cancelled=True)
-            tick.audit.append((principal.sub, "run.cancelled", run_id, {"at_status": tick.status}))
+            applied = [o.action_id for o in tick.state.outcomes if o.verified]
+            tick.audit.append(
+                (principal.sub, "run.cancelled", run_id, {"at_status": tick.status, "applied": applied})
+            )
             tick.move(RunStatus.CANCELLED, f"cancelled by {principal.persona}")
 
     # ------------------------------------------------------------------ one tick
@@ -1004,9 +1008,11 @@ class Runtime:
         if not any(o.status == "pending" for o in st.outcomes):
             tick.move(RunStatus.VERIFYING, "every approved action ran")
 
-    def _verify(self, tick: Tick) -> None:
+    def _check_effects(self, tick: Tick) -> None:
+        """Compare every action that ran with the resource as it is now, and record what it really saves."""
         st = tick.state
-        assert st.plan is not None
+        if st.plan is None:
+            return
         actions = {a.id: a for a in st.plan.actions}
         for outcome in st.outcomes:
             if outcome.status != "succeeded":
@@ -1028,6 +1034,10 @@ class Runtime:
                     "sku": current.sku,
                 },
             )
+
+    def _verify(self, tick: Tick) -> None:
+        st = tick.state
+        self._check_effects(tick)
         st.report = _report(tick)
         approved = [o for o in st.outcomes if o.status != "rejected"]
         clean = all(o.status == "succeeded" and o.verified for o in approved)
@@ -1283,13 +1293,13 @@ def _report(tick: Tick, *, cancelled: bool = False) -> str:
         or (o.status == "skipped" and not cancelled)  # blocked by the policy at decision
     ]
     rejected = [o for o in st.outcomes if o.status == "rejected"]
-    skipped = [o for o in st.outcomes if o.status == "skipped"]
     realized = sum(o.realized_monthly_savings for o in done)
     unpriced = sum(1 for o in done if actions[o.action_id].est_monthly_savings is None)
     parts = []
     if cancelled:
+        not_run = len(actions) - len(done) - len(failed) - len(rejected)
         parts.append(
-            f"Cancelled. {len(done)} action(s) had already run and stay applied; {len(skipped)} did not run."
+            f"Cancelled. {len(done)} action(s) had already run and stay applied; {not_run} did not run."
         )
     else:
         parts.append(

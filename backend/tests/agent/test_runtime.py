@@ -306,6 +306,36 @@ def test_cancel_mid_execution_keeps_finished_actions_and_skips_the_rest(harness:
         harness.runtime.cancel(harness.who["approver"], run_id)
 
 
+def test_the_report_of_a_cancelled_run_names_what_stays_applied(harness: Harness) -> None:
+    """FM-30: finished actions are checked against the estate and reported, never left out as if nothing ran."""
+    run_id = harness.start()
+    harness.drive(run_id, WAITING | FINAL)
+    harness.approve_all(run_id)
+    for _ in range(2):  # two actions
+        harness.runtime.advance(harness.who["operator"], run_id)
+    harness.runtime.cancel(harness.who["operator"], run_id)
+    state = harness.run(run_id).state
+    actions, ran = state["plan"]["actions"], state["outcomes"][:2]
+    assert f"2 action(s) had already run and stay applied; {len(actions) - 2} did not run" in state["report"]
+    for action, outcome in zip(actions, ran, strict=False):
+        assert f"{action['ref']}: verified" in state["report"]
+        assert outcome["verified"] and outcome["realized_monthly_savings"] == action["est_monthly_savings"]
+    with harness.db.session() as s:
+        entry = s.scalars(select(AuditRow).where(AuditRow.action == "run.cancelled")).one()
+    assert entry.payload["applied"] == [o["action_id"] for o in ran]
+
+
+def test_a_run_cancelled_before_approval_counts_every_action_as_not_run(harness: Harness) -> None:
+    run_id = harness.start()
+    harness.drive(run_id, WAITING | FINAL)
+    harness.runtime.cancel(harness.who["operator"], run_id)
+    total = len(harness.plan(run_id)["actions"])
+    assert (
+        f"0 action(s) had already run and stay applied; {total} did not run"
+        in harness.run(run_id).state["report"]
+    )
+
+
 def test_an_ambiguous_request_pauses_for_the_operator(harness: Harness) -> None:
     """FM-17: the agent asks instead of guessing, then follows the answer."""
     run_id = harness.start("make it cheaper")
