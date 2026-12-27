@@ -14,8 +14,9 @@ from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from countersign import __version__
@@ -139,6 +140,11 @@ class Services:
 # from the driver (the nightly fuzzer found `after=140261119261041691197440`).
 MAX_SEQ = 2**31 - 1
 
+# The status of an idempotency key whose first request is still running, and how long that may take. A key claimed
+# longer ago belongs to a process that died, and the next request with it takes over.
+IN_PROGRESS = 0
+CLAIM_SECONDS = 60
+
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
     settings = settings or get_settings()
@@ -235,14 +241,21 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     # ------------------------------------------------------------ guards
 
     def rate_limit(s: Services, bucket: str, limit: int) -> None:
+        """Count and compare in one statement, so requests that arrive together neither collide nor slip past."""
         now = s.clock()
         window = now.replace(minute=0, second=0, microsecond=0)
+        counted = (
+            _insert(s.db)(RateLimitRow)
+            .values(bucket=bucket, window_start=window, count=1)
+            .on_conflict_do_update(
+                index_elements=[RateLimitRow.bucket, RateLimitRow.window_start],
+                set_={"count": RateLimitRow.count + 1},
+                where=RateLimitRow.count < limit,
+            )
+            .returning(RateLimitRow.count)
+        )
         with s.db.session() as session:
-            row = session.get(RateLimitRow, (bucket, window))
-            if row is None:
-                session.add(RateLimitRow(bucket=bucket, window_start=window, count=1))
-                return
-            if row.count >= limit:
+            if session.scalar(counted) is None:
                 retry = int((window + dt.timedelta(hours=1) - now).total_seconds())
                 raise Problem(
                     429,
@@ -251,7 +264,6 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                     "rate_limited",
                     {"retry_after_s": retry},
                 )
-            row.count += 1
 
     def idempotent(
         s: Services,
@@ -263,7 +275,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     ) -> JSONResponse:
         """Replay the stored response for a repeated key. The key belongs to the caller: the stored request
         covers who sent it as well as the body, so another persona reusing a key is refused, never handed the
-        first caller's response (which would also drop the second approver's countersign without a word)."""
+        first caller's response (which would also drop the second approver's countersign without a word).
+
+        The key is claimed before the work starts, so of two requests that arrive together only one does it; the
+        other gets a 409 and can ask again. A request that fails gives its key back."""
         workspace = principal.workspace_id
         if not key:
             status, payload = run()
@@ -274,35 +289,57 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             )
         request = {"principal": principal.sub, "body": body}
         digest = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
+        now = s.clock()
+        mine = (
+            IdempotencyRow.key == key,
+            IdempotencyRow.workspace_id == workspace,
+            IdempotencyRow.route == route,
+            IdempotencyRow.status_code == IN_PROGRESS,
+            IdempotencyRow.created_at == now,
+        )
         with s.db.session() as session:
-            row = session.get(IdempotencyRow, (key, workspace, route))
-            if row is not None:
-                if row.request_hash != digest:
+            claimed = session.scalar(
+                _insert(s.db)(IdempotencyRow)
+                .values(
+                    key=key,
+                    workspace_id=workspace,
+                    route=route,
+                    request_hash=digest,
+                    status_code=IN_PROGRESS,
+                    response={},
+                    created_at=now,
+                )
+                .on_conflict_do_nothing()
+                .returning(IdempotencyRow.key)
+            )
+            if claimed is None:
+                row = session.get(IdempotencyRow, (key, workspace, route))
+                if row is not None and row.request_hash != digest:
                     raise Problem(
                         422,
                         "Unprocessable Content",
                         "Idempotency-Key reused with a different request",
                         "idempotency_mismatch",
                     )
-                return JSONResponse(
-                    row.response, status_code=row.status_code, headers={"Idempotent-Replayed": "true"}
-                )
-        status, payload = run()
-        try:
-            with s.db.session() as session:
-                session.add(
-                    IdempotencyRow(
-                        key=key,
-                        workspace_id=workspace,
-                        route=route,
-                        request_hash=digest,
-                        status_code=status,
-                        response=payload,
-                        created_at=s.clock(),
+                if row is not None and row.status_code != IN_PROGRESS:
+                    return JSONResponse(
+                        row.response, status_code=row.status_code, headers={"Idempotent-Replayed": "true"}
                     )
-                )
-        except IntegrityError:
-            pass  # a concurrent duplicate stored it first; this response is equivalent
+                if row is None or not _take_over(session, row, now):
+                    raise Problem(
+                        409,
+                        "Conflict",
+                        "the first request with this Idempotency-Key is still running; retry in a moment",
+                        "idempotency_in_progress",
+                    )
+        try:
+            status, payload = run()
+        except BaseException:
+            with s.db.session() as session:
+                session.execute(delete(IdempotencyRow).where(*mine))
+            raise
+        with s.db.session() as session:
+            session.execute(update(IdempotencyRow).where(*mine).values(status_code=status, response=payload))
         return JSONResponse(payload, status_code=status)
 
     def client_ip(request: Request) -> str:
@@ -750,6 +787,30 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 def _count(db: Database) -> int:
     with db.session() as session:
         return int(session.scalar(select(func.count()).select_from(RunRow)) or 0)
+
+
+def _insert(db: Database) -> Callable[..., postgresql.Insert | sqlite.Insert]:
+    """INSERT ... ON CONFLICT: both databases have it, and SQLAlchemy writes it per dialect."""
+    return postgresql.insert if db.is_postgres else sqlite.insert
+
+
+def _take_over(session: Session, row: IdempotencyRow, now: dt.datetime) -> bool:
+    """Claim the key of a request whose process died, unless another request was faster."""
+    if now - _aware(row.created_at) <= dt.timedelta(seconds=CLAIM_SECONDS):
+        return False
+    taken = session.execute(
+        update(IdempotencyRow)
+        .execution_options(synchronize_session=False)
+        .where(
+            IdempotencyRow.key == row.key,
+            IdempotencyRow.workspace_id == row.workspace_id,
+            IdempotencyRow.route == row.route,
+            IdempotencyRow.status_code == IN_PROGRESS,
+            IdempotencyRow.created_at == row.created_at,
+        )
+        .values(created_at=now)
+    ).rowcount  # type: ignore[attr-defined]
+    return bool(taken == 1)
 
 
 def _aware(value: dt.datetime) -> dt.datetime:

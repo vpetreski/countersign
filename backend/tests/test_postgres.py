@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from httpx import Response
 from sqlalchemy import func, select, text
 
 from countersign.agent.runtime import RunConflictError
@@ -20,7 +21,7 @@ from countersign.data.ingest import ingest
 from countersign.models.offline import ReferencePolicy
 from countersign.store.db import Database
 from countersign.store.schema import Base, ExecutionRow
-from tests.conftest import FINAL, NOW, WAITING, Clock, make_harness, make_settings
+from tests.conftest import FINAL, NOW, WAITING, Api, Clock, make_api, make_harness, make_settings
 
 URL = os.environ.get("COUNTERSIGN_TEST_DATABASE_URL", "")
 pytestmark = [
@@ -111,3 +112,51 @@ def test_two_workers_racing_on_one_run_call_the_model_once(pg: Database) -> None
     assert sorted(outcomes) in (["advanced", "refused"], ["advanced", "advanced"])
     assert len(calls) == len([o for o in outcomes if o == "advanced"])  # never two calls for one tick
     assert h.run(run_id).version == 1 + len(calls)
+
+
+def at_once(send: Callable[[], Response], times: int = 2) -> list[Response]:
+    """The same request from several threads that pass a barrier together."""
+    barrier, answers = threading.Barrier(times), []
+
+    def worker() -> None:
+        barrier.wait()
+        answers.append(send())
+
+    threads = [threading.Thread(target=worker) for _ in range(times)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return answers
+
+
+@pytest.fixture
+def pg_api(pg: Database) -> Iterator[Api]:
+    api = make_api(Clock(), database_url=pg.url, rate_limit_runs_per_hour=3)
+    yield api
+    api.services.db.engine.dispose()
+
+
+def test_requests_that_open_an_hour_together_are_all_counted(pg_api: Api) -> None:
+    """FM-20: the first requests of a window race to insert its row. None may fail, and none may go uncounted."""
+    headers = pg_api.auth(pg_api.workspace()["operator"])
+    for _ in range(5):
+        pg_api.clock.advance(hours=1)
+        answers = at_once(
+            lambda: pg_api.client.post("/api/runs", json={"request": "Find idle VMs"}, headers=headers), 4
+        )
+        assert sorted(a.status_code for a in answers) == [201, 201, 201, 429]
+
+
+def test_one_idempotency_key_makes_one_run_when_requests_race(pg_api: Api) -> None:
+    """FM-33: the loser gets a 409, or the winner's answer when it comes a moment later. Never a second run."""
+    headers = pg_api.auth(pg_api.workspace()["operator"])
+    for n in range(5):
+        pg_api.clock.advance(hours=1)
+        key = {"Idempotency-Key": f"key-{n}", **headers}
+        answers = at_once(
+            lambda key=key: pg_api.client.post("/api/runs", json={"request": "Find idle VMs"}, headers=key)
+        )
+        assert {a.status_code for a in answers} <= {201, 409}
+        assert len({a.json()["id"] for a in answers if a.status_code == 201}) == 1
+    assert len(pg_api.client.get("/api/runs", headers=headers).json()["runs"]) == 5

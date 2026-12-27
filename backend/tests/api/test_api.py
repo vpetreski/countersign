@@ -11,7 +11,7 @@ from sqlalchemy import update
 
 import countersign.api.app as app_module
 from countersign.store.db import Database
-from countersign.store.schema import RunRow, WorkspaceRow
+from countersign.store.schema import IdempotencyRow, RunRow, WorkspaceRow
 from tests.conftest import Api, Clock, make_api
 
 REQUEST = {"request": "Find idle development VMs and unattached disks and propose savings."}
@@ -359,6 +359,50 @@ def test_idempotency_keys_replay_and_refuse_reuse(api: Api) -> None:
     assert len(api.client.get("/api/runs", headers=api.auth(t["viewer"])).json()["runs"]) == 1
     mismatch = api.client.post("/api/runs", json={"request": "something else entirely"}, headers=headers)
     assert mismatch.status_code == 422 and mismatch.json()["type"].endswith("/idempotency_mismatch")
+
+
+@pytest.mark.api_failure
+def test_a_key_whose_request_still_runs_is_refused(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same request again before the first has answered: one run, and a 409 that says to ask again."""
+    t = api.workspace()
+    headers = {"Idempotency-Key": "twice", **api.auth(t["operator"])}
+    create, seen = api.services.runtime.create, []
+
+    def slowly(*args: Any, **kwargs: Any) -> str:
+        seen.append(api.client.post("/api/runs", json=REQUEST, headers=headers))
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(api.services.runtime, "create", slowly)
+    first = api.client.post("/api/runs", json=REQUEST, headers=headers)
+    assert first.status_code == 201 and [r.status_code for r in seen] == [409]
+    assert seen[0].json()["type"].endswith("/idempotency_in_progress")
+    again = api.client.post("/api/runs", json=REQUEST, headers=headers)
+    assert again.json()["id"] == first.json()["id"] and again.headers["Idempotent-Replayed"] == "true"
+
+
+@pytest.mark.api_failure
+def test_a_failed_request_gives_its_idempotency_key_back(clock: Clock) -> None:
+    api = make_api(clock, rate_limit_runs_per_hour=1)
+    t = api.workspace()
+    start(api, t)
+    headers = {"Idempotency-Key": "later", **api.auth(t["operator"])}
+    assert api.client.post("/api/runs", json=REQUEST, headers=headers).status_code == 429
+    clock.advance(hours=1)
+    assert api.client.post("/api/runs", json=REQUEST, headers=headers).status_code == 201
+
+
+@pytest.mark.api_failure
+def test_the_idempotency_key_of_a_dead_process_is_taken_over(api: Api) -> None:
+    t = api.workspace()
+    headers = {"Idempotency-Key": "orphan", **api.auth(t["operator"])}
+    api.client.post("/api/runs", json=REQUEST, headers=headers)
+    with api.services.db.session() as s:  # as a process leaves it that dies before it answers
+        s.execute(update(IdempotencyRow).values(status_code=app_module.IN_PROGRESS, response={}))
+    assert api.client.post("/api/runs", json=REQUEST, headers=headers).status_code == 409
+    api.clock.advance(seconds=app_module.CLAIM_SECONDS + 1)
+    assert api.client.post("/api/runs", json=REQUEST, headers=headers).status_code == 201
+    replay = api.client.post("/api/runs", json=REQUEST, headers=headers)
+    assert replay.status_code == 201 and replay.headers["Idempotent-Replayed"] == "true"
 
 
 @pytest.mark.api_validation
