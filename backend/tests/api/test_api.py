@@ -165,6 +165,8 @@ def test_runs_are_listed_newest_first(api: Api) -> None:
         {"request": "stop idle vms", "faults": ["meteor_strike"]},
         {"request": "stop idle vms", "model": "claude"},
         {"request": 42},
+        {"request": "     "},
+        {"request": "stop idle \0 vms"},
     ],
 )
 def test_run_creation_rejects_malformed_bodies(api: Api, body: dict[str, Any]) -> None:
@@ -190,6 +192,11 @@ def test_run_creation_rejects_malformed_bodies(api: Api, body: dict[str, Any]) -
                 {"action_id": "act-01", "decision": "reject"},
             ],
         },
+        {
+            "plan_hash": "a" * 64,
+            "decisions": [{"action_id": "act-01", "decision": "approve"}],
+            "note": "fine\0",
+        },
     ],
 )
 def test_decisions_reject_malformed_bodies(api: Api, body: dict[str, Any]) -> None:
@@ -209,12 +216,11 @@ def test_query_and_answer_validation(api: Api) -> None:
     assert api.client.get(events + str(2**31 - 1), headers=api.auth(t["viewer"])).json() == {"events": []}
     for too_big in (2**31, 140261119261041691197440):  # past the column; the second is the fuzzer's input
         assert api.client.get(events + str(too_big), headers=api.auth(t["viewer"])).status_code == 422
-    assert (
-        api.client.post(
-            f"/api/runs/{run['id']}/input", json={"answer": ""}, headers=api.auth(t["operator"])
-        ).status_code
-        == 422
-    )
+    assert api.client.get("/api/runs/run_%00", headers=api.auth(t["viewer"])).status_code == 422
+    for text in ("", "yes\0"):  # PostgreSQL cannot store a NUL
+        answer = {"answer": text}
+        resp = api.client.post(f"/api/runs/{run['id']}/input", json=answer, headers=api.auth(t["operator"]))
+        assert resp.status_code == 422
     long_key = {"Idempotency-Key": "k" * 201, **api.auth(t["operator"])}
     assert api.client.post("/api/runs", json=REQUEST, headers=long_key).status_code == 422
 
@@ -440,7 +446,8 @@ def test_cron_sync_requires_its_secret_and_purges_expired_workspaces(api: Api) -
     t = api.workspace()
     start(api, t)
     assert api.client.get("/api/cron/sync").status_code == 401
-    assert api.client.get("/api/cron/sync", headers={"Authorization": "Bearer nope"}).status_code == 401
+    for wrong in (b"Bearer nope", b"Bearer caf\xe9"):  # a header may hold bytes that are not ASCII
+        assert api.client.get("/api/cron/sync", headers={"Authorization": wrong}).status_code == 401
     api.clock.advance(hours=73)
     secret = api.services.settings.cron_secret.get_secret_value()
     resp = api.client.get("/api/cron/sync", headers={"Authorization": f"Bearer {secret}"})

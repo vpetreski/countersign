@@ -30,11 +30,21 @@ jobs:
   api-fuzz:
     name: API property tests (Schemathesis)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: countersign_fuzz
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
     defaults:
       run:
         working-directory: backend
     env:
-      DATABASE_URL: sqlite:///./fuzz.sqlite3
+      # PostgreSQL, as in production: SQLite stores input that PostgreSQL refuses, so it hides a 500.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/countersign_fuzz
       COUNTERSIGN_LIVE_PRICES: "false"
       # The fuzzer creates thousands of runs from one address and workspace; lift the hourly limits so its
       # requests reach the run logic instead of stopping at 429 (the limits have their own API tests).
