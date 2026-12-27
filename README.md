@@ -122,7 +122,7 @@ including what is faked and what is not tested: [docs/testing.md](docs/testing.m
 | Layer | Count | What it proves |
 |---|---|---|
 | Unit (`-m unit`) | 135 | Pure rules: statistics against known values (and the McNemar power, enumerated exactly), when a percentage counts as a CPU claim, policy (with a Hypothesis property: no combination of actions lets a production, protected, flagged, unknown-environment or ungrounded resource through, each injected into resources whose findings stay eligible), tokens, retries, the grammar, the production secrets guard |
-| Integration (`-m integration`) | 153 | The runtime end to end on the real fixture estate: the critical workflow, every fault, crash-and-replay, leases, budgets, expiry, cancellation, the order of effects, compensation, tenant isolation, the analyzer against every planted scenario, migrations, the documents against the code |
+| Integration (`-m integration`) | 155 | The runtime end to end on the real fixture estate: the critical workflow, every fault, crash-and-replay, leases, budgets, expiry, cancellation, the order of effects, compensation, tenant isolation, the analyzer against every planted scenario, migrations, the documents against the code |
 | API (four `api_*` markers) | 36 | Success, validation, authorization and failure paths over HTTP, problem+json shapes, idempotency keys bound to their caller, rate limits, security headers (on a 500 too) |
 | Data validation (`-m data_validation`) | 14 | Every planted defect is caught: quarantine with reasons (secrets masked), deduplication, normalization; freshness of the data and of the sync |
 | Claude contract (`-m claude_contract`) | 65 | The adapter against a mock of the Messages API with sockets refused: request shape, strict schemas, every stop reason, error mapping, key hygiene |
@@ -131,7 +131,7 @@ including what is faked and what is not tested: [docs/testing.md](docs/testing.m
 | End to end (Playwright) | 6 | The critical workflow in a browser, the production refusal, a pricing outage, RBAC, the evals page, the audit chain; also run against the live deployment |
 | Evaluation | 30 cases | See below |
 
-406 backend tests, 94% line and branch coverage of the `countersign` package, no warnings. Summary and screenshots:
+408 backend tests, 94% line and branch coverage of the `countersign` package, no warnings. Summary and screenshots:
 [reports/tests/summary.md](reports/tests/summary.md).
 
 ## Evaluation
