@@ -13,7 +13,7 @@ Counts below are for `main`; exact results with their commit are in
 |---|---|---|---|---|
 | Unit | `-m unit` | 135 | `tests/data/test_normalize.py`, `test_pricing.py`, `tests/policy/`, `tests/security/` (screening, the production guard), `tests/execution/test_tokens_and_audit.py`, `tests/agent/test_resilience_and_tools.py`, `tests/models/test_reference_policy.py`, `tests/evals/test_stats.py`, `test_claims.py` | Pure rules: the 730-hour month and nearest-rank percentiles, price lookup and fallback, policy verdicts and risk routing (and a property test that injects each blocking condition into resources whose findings stay eligible), injection screening and secret masking, the production secrets guard (a Vercel production deployment counts as production), token signatures and the hash chain, jittered backoff and the circuit breaker, the reference policy's request grammar, the statistics against known values (and the McNemar test's power by exact enumeration), when the groundedness grader reads a percentage as a CPU claim |
 | Integration | `-m integration` | 155 | `tests/agent/test_runtime.py`, `test_tools.py`, `tests/domain/`, `tests/execution/test_executor.py`, `tests/evals/`, `tests/test_cli.py` | The runtime end to end on the real fixture estate: the critical workflow, every injectable fault, crash and replay, leases, budgets, expiry (late answers and countersigns refused), cancellation up to verification, the order of effects, compensation, tenant isolation; the schema migration; the analyzer against every planted scenario; the dataset against the analyzer; the graders, mutants and runner; the documents against the code |
-| API | `-m "api_success or api_validation or api_authz or api_failure"` | 39 (7 + 13 + 8 + 11) | `tests/api/test_api.py` | Success paths, malformed input, authentication, roles, separation of duties and tenant isolation, conflicts and dependency failures over HTTP; RFC 9457 problem+json shapes, idempotency keys (bound to their caller, claimed before the work starts), rate limits, the security headers (a 500 included) |
+| API | `-m "api_success or api_validation or api_authz or api_failure"` | 42 (7 + 16 + 8 + 11) | `tests/api/test_api.py` | Success paths, malformed input, authentication, roles, separation of duties and tenant isolation, conflicts and dependency failures over HTTP; RFC 9457 problem+json shapes, idempotency keys (bound to their caller, claimed before the work starts), rate limits, the security headers (a 500 included) |
 | Data validation | `-m data_validation` | 14 | `tests/data/test_ingest.py` | Every planted data defect is caught: schema violations quarantined with reasons (a secret in a refused record masked before storage), duplicates removed and counted, tags normalized, the stopped-but-billed VM reconciled, utilization and billing older than their service levels, a sync that stopped (judged when the checks are read) |
 | Claude contract | `-m claude_contract` | 65 | `tests/models/test_claude_contract.py`, `test_claude_runtime.py` | The Claude adapter against the Messages API wire format with sockets refused: the request body, strict tool schemas, every stop reason, error and `retry-after` mapping, one HTTP call per turn, the key never in logs, `repr` or errors; and one run driven through the runtime to `awaiting_approval` |
 | PostgreSQL | `-m postgres` | 5 | `tests/test_postgres.py` | The critical workflow on PostgreSQL, a price-outage run (an unknown saving stored as `null` in `jsonb`), two real threads racing on one run (one model call per tick taken, no lost update), and requests racing on one rate limit and on one idempotency key. Skipped unless `COUNTERSIGN_TEST_DATABASE_URL` is set; CI runs them on PostgreSQL 17 |
@@ -21,9 +21,9 @@ Counts below are for `main`; exact results with their commit are in
 | Browser | Playwright | 6 | `frontend/e2e/countersign.spec.ts` | The critical workflow, the production refusal, a pricing outage, RBAC, the evals page and the audit chain, in Chromium; the `local` project against a fresh seeded backend, the `live` project against a deployment |
 | Evaluation | `countersign-eval` | 30 cases | `backend/evals/dataset/` | The agent and the evaluator: see [evaluation.md](evaluation.md) |
 | Live contracts | `scripts/check_live_prices.py` (nightly) | 18 prices + the deployment | `.github/workflows/nightly.yml` | Every Azure price the snapshot covers comes back from the public Retail Prices API through the real fetcher, trusted and within 25% of the snapshot; the deployed app is ready, keyless, in production mode and running the latest deployable commit |
-| Fuzzing | Schemathesis (nightly) | about 3,200 cases | `.github/workflows/nightly.yml` | No input the OpenAPI document allows makes the API answer 5xx (an operator's token, the cron route excluded); OpenAPI links let its stateful phase follow created runs and findings into every operation on them |
+| Fuzzing | Schemathesis (nightly) | about 3,200 cases | `.github/workflows/nightly.yml` | No input the OpenAPI document allows makes the API answer 5xx on PostgreSQL 17 (an operator's token, the cron route excluded); OpenAPI links let its stateful phase follow created runs and findings into every operation on them |
 
-The backend's 413 tests (the six pytest layers) cover 94% of the `countersign` package, lines and branches
+The backend's 416 tests (the six pytest layers) cover 94% of the `countersign` package, lines and branches
 together; CI's floor is 90%. Coverage is a floor, not the goal: the tests that matter are the ones below.
 
 ## The tests that carry the most weight
@@ -67,6 +67,10 @@ that large, and PostgreSQL's `INTEGER` stops at 2^31 - 1. The cursor is now boun
 request is a 422, and that exact input is part of `test_query_and_answer_validation`. Before the links, the
 fuzzer's requests to run-scoped routes carried invented ids and stopped at 404, and most of its run creations
 stopped at the hourly limit; it could not have reached this code.
+
+Until December 2026 it ran on SQLite, which stores a NUL character in text. PostgreSQL refuses one, so in
+production `{"request": "idle \u0000 vms"}` was a 500 that no nightly run could show. The first run on PostgreSQL
+found it. Text and run ids with a NUL are now a 422, and the nightly job uses PostgreSQL.
 
 ## What is faked, and how
 

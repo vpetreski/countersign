@@ -10,10 +10,10 @@ import threading
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi import Depends, FastAPI, Header, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
@@ -90,17 +90,28 @@ def _secure[R: Response](response: R, path: str) -> R:
 # ---------------------------------------------------------------- request bodies
 
 
+def _storable(text: str) -> str:
+    """PostgreSQL text holds every character but NUL, and answers that one with an error (SQLite stores it)."""
+    if "\0" in text:
+        raise ValueError("must not contain a NUL character")
+    return text
+
+
+Storable = AfterValidator(_storable)
+RunId = Annotated[str, Path(), Storable]
+
+
 class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
 class RunCreate(_Body):
-    request: str = Field(min_length=3, max_length=2000)
+    request: Annotated[str, Storable] = Field(min_length=3, max_length=2000)
     faults: list[Fault] = Field(default_factory=list, max_length=5)
 
 
 class AnswerIn(_Body):
-    answer: str = Field(min_length=1, max_length=500)
+    answer: Annotated[str, Storable] = Field(min_length=1, max_length=500)
 
 
 class ActionDecision(_Body):
@@ -111,7 +122,7 @@ class ActionDecision(_Body):
 class DecisionIn(_Body):
     plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     decisions: list[ActionDecision] = Field(min_length=1, max_length=25)
-    note: str | None = Field(default=None, max_length=500)
+    note: Annotated[str, Storable] | None = Field(default=None, max_length=500)
 
 
 # ---------------------------------------------------------------- the application
@@ -633,22 +644,26 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         return {"runs": [views.run_view(r, p, detail=False) for r in rows]}
 
     @app.get("/api/runs/{run_id}", operation_id="get_run")
-    def get_run(run_id: str, s: Svc, p: Who) -> dict[str, Any]:
+    def get_run(run_id: RunId, s: Svc, p: Who) -> dict[str, Any]:
         return views.run_view(load_run(s, p, run_id), p)
 
     @app.post("/api/runs/{run_id}/advance", operation_id="advance_run")
-    def advance(run_id: str, s: Svc, p: Who) -> dict[str, Any]:
+    def advance(run_id: RunId, s: Svc, p: Who) -> dict[str, Any]:
         s.runtime.advance(p, run_id)
         return views.run_view(load_run(s, p, run_id), p)
 
     @app.post("/api/runs/{run_id}/input", operation_id="answer_run")
-    def answer(run_id: str, body: AnswerIn, s: Svc, p: Who) -> dict[str, Any]:
+    def answer(run_id: RunId, body: AnswerIn, s: Svc, p: Who) -> dict[str, Any]:
         s.runtime.answer(p, run_id, body.answer)
         return views.run_view(load_run(s, p, run_id), p)
 
     @app.post("/api/runs/{run_id}/decision", operation_id="decide_run")
     def decide(
-        run_id: str, body: DecisionIn, s: Svc, p: Who, idempotency_key: Annotated[str | None, Header()] = None
+        run_id: RunId,
+        body: DecisionIn,
+        s: Svc,
+        p: Who,
+        idempotency_key: Annotated[str | None, Header()] = None,
     ) -> JSONResponse:
         if p.role is not Role.APPROVER:
             raise Problem(403, "Forbidden", "only an approver can countersign", "forbidden")
@@ -670,13 +685,13 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         )
 
     @app.post("/api/runs/{run_id}/cancel", operation_id="cancel_run")
-    def cancel(run_id: str, s: Svc, p: Who) -> dict[str, Any]:
+    def cancel(run_id: RunId, s: Svc, p: Who) -> dict[str, Any]:
         s.runtime.cancel(p, run_id)
         return views.run_view(load_run(s, p, run_id), p)
 
     @app.get("/api/runs/{run_id}/events", operation_id="run_events")
     def events(
-        run_id: str, s: Svc, p: Who, after: Annotated[int, Query(ge=0, le=MAX_SEQ)] = 0
+        run_id: RunId, s: Svc, p: Who, after: Annotated[int, Query(ge=0, le=MAX_SEQ)] = 0
     ) -> dict[str, Any]:
         load_run(s, p, run_id)
         with s.db.session() as session:
@@ -692,7 +707,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         }
 
     @app.get("/api/runs/{run_id}/trace", operation_id="run_trace")
-    def trace(run_id: str, s: Svc, p: Who) -> dict[str, Any]:
+    def trace(run_id: RunId, s: Svc, p: Who) -> dict[str, Any]:
         load_run(s, p, run_id)
         with s.db.session() as session:
             rows = list(
@@ -755,7 +770,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     @app.get("/api/cron/sync")
     def cron_sync(s: Svc, authorization: Annotated[str | None, Header()] = None) -> dict[str, Any]:
         expected = f"Bearer {s.settings.cron_secret.get_secret_value()}"
-        if not authorization or not secrets.compare_digest(authorization, expected):
+        if not authorization or not secrets.compare_digest(authorization.encode(), expected.encode()):
             raise Problem(401, "Unauthorized", "cron secret required", "unauthorized")
         report = ingest(s.db, s.settings, now=s.clock())
         purged = purge_expired(s)
