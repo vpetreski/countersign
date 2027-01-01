@@ -104,9 +104,10 @@ with its results, so testing the deployment never changes the evidence in the re
 
 ## In CI
 
-Every push and pull request runs five jobs: `backend` (ruff, format, mypy strict, five import-linter contracts,
+Every pull request and every push to `main` runs these jobs: `backend` (ruff, format, mypy strict, five import-linter contracts,
 pytest with the coverage floor, the published-report check), `postgres` (the five PostgreSQL tests on a
-PostgreSQL 17 service), `frontend` (Biome, `tsc -b`, Vitest, the production build), `e2e` (Playwright against a
+PostgreSQL 17 service), `poc-langgraph` (ruff, mypy strict and the tests of the LangGraph proof of concept),
+`frontend` (Biome, `tsc -b`, Vitest, the production build), `e2e` (Playwright against a
 fresh backend and the built UI, one retry, screenshots and traces kept as artifacts) and `evals` (the full
 evaluation with its gate, then an exact comparison with the published report). The nightly workflow adds the
 deep evaluation (10 trials, 20 calibration trials per case, 1,000 coverage replicates), authenticated stateful

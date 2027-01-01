@@ -208,7 +208,7 @@ approvals and executor. What it cannot show is how well a real model plans, and 
 Switching is one environment variable:
 
 ```sh
-ANTHROPIC_API_KEY=sk-ant-...            # the API, the UI and countersign-eval now use Claude
+ANTHROPIC_API_KEY=sk-ant-...            # the API and the UI now use Claude; countersign-eval also needs --model claude
 COUNTERSIGN_MODEL_PROVIDER=offline      # force the reference policy even with a key
 COUNTERSIGN_CLAUDE_MODEL=claude-opus-5-6
 COUNTERSIGN_CLAUDE_EFFORT=high
